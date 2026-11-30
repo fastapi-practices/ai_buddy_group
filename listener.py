@@ -6,7 +6,6 @@ import sqlalchemy as sa
 from sqlalchemy import Select
 from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.sql import visitors
-from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.schema import Table
 
 from backend.plugin.ai_buddy.model import (
@@ -17,28 +16,31 @@ from backend.plugin.ai_buddy.model import (
     AIBuddyProvider,
     AIBuddySkill,
 )
-from backend.plugin.ai_buddy_group.enums import AIBuddyResourceScopeType, AIBuddyResourceType
-from backend.plugin.ai_buddy_group.model import AIBuddyGroup, AIBuddyGroupResource, AIBuddyGroupUser
+from backend.plugin.ai_buddy_group.crud.crud_resource import ai_buddy_group_resource_dao
+from backend.plugin.ai_buddy_group.enums import AIBuddyResourceType
 
-AI_GROUP_RESOURCE_MODEL_CLASSES = frozenset({
-    AIBuddyProvider,
-    AIBuddyModel,
-    AIBuddyMcp,
-    AIBuddyExpert,
-    AIBuddyKnowledgeBase,
-    AIBuddySkill,
-})
+type ResourceModel = AIBuddyProvider | AIBuddyModel | AIBuddyMcp | AIBuddyExpert | AIBuddyKnowledgeBase | AIBuddySkill
+
+_RESOURCE_TYPES: dict[type[ResourceModel], AIBuddyResourceType] = {
+    AIBuddyProvider: AIBuddyResourceType.provider,
+    AIBuddyModel: AIBuddyResourceType.model,
+    AIBuddyMcp: AIBuddyResourceType.mcp,
+    AIBuddyExpert: AIBuddyResourceType.expert,
+    AIBuddyKnowledgeBase: AIBuddyResourceType.knowledge,
+    AIBuddySkill: AIBuddyResourceType.skill,
+}
+AI_GROUP_RESOURCE_MODEL_CLASSES = frozenset(_RESOURCE_TYPES)
 AI_GROUP_RESOURCE_TABLE_MODEL_MAP = {model.__tablename__: model for model in AI_GROUP_RESOURCE_MODEL_CLASSES}
 
 
-def get_statement_ai_buddy_resource_models(statement: Select[Any]) -> set[type[Any]]:
+def get_statement_ai_buddy_resource_models(statement: Select[Any]) -> set[type[ResourceModel]]:
     """
     获取查询涉及的 AI 分组可控资源模型
 
     :param statement: SQLAlchemy 查询表达式
     :return:
     """
-    resource_models: set[type[Any]] = set()
+    resource_models: set[type[ResourceModel]] = set()
     for element in visitors.iterate(statement):
         if isinstance(element, Table):
             resource_model = AI_GROUP_RESOURCE_TABLE_MODEL_MAP.get(element.name)
@@ -47,55 +49,11 @@ def get_statement_ai_buddy_resource_models(statement: Select[Any]) -> set[type[A
     return resource_models
 
 
-def _build_ai_buddy_resource_visibility_criteria(
-    *,
-    user_id: int,
-    resource_id: Any,
-    resource_type: AIBuddyResourceType,
-) -> ColumnElement[bool]:
-    """
-    构建 AI 分组资源可见性过滤条件
-
-    :param user_id: 用户 ID
-    :param resource_id: 资源 ID 字段
-    :param resource_type: AI 分组资源类型
-    :return:
-    """
-    user_group_exists = sa.exists().where(
-        AIBuddyGroupUser.user_id == user_id,
-        AIBuddyGroupUser.deleted == 0,
-        AIBuddyGroup.id == AIBuddyGroupUser.group_id,
-        AIBuddyGroup.deleted == 0,
-    )
-    all_visible_exists = sa.exists().where(
-        AIBuddyGroupUser.user_id == user_id,
-        AIBuddyGroupUser.deleted == 0,
-        AIBuddyGroup.id == AIBuddyGroupUser.group_id,
-        AIBuddyGroup.deleted == 0,
-        AIBuddyGroupResource.group_id == AIBuddyGroup.id,
-        AIBuddyGroupResource.deleted == 0,
-        AIBuddyGroupResource.resource_type == resource_type.value,
-        AIBuddyGroupResource.scope_type == AIBuddyResourceScopeType.all.value,
-    )
-    specified_visible_exists = sa.exists().where(
-        AIBuddyGroupUser.user_id == user_id,
-        AIBuddyGroupUser.deleted == 0,
-        AIBuddyGroup.id == AIBuddyGroupUser.group_id,
-        AIBuddyGroup.deleted == 0,
-        AIBuddyGroupResource.group_id == AIBuddyGroup.id,
-        AIBuddyGroupResource.deleted == 0,
-        AIBuddyGroupResource.resource_type == resource_type.value,
-        AIBuddyGroupResource.scope_type == AIBuddyResourceScopeType.specified.value,
-        AIBuddyGroupResource.resource_id == resource_id,
-    )
-    return sa.or_(sa.not_(user_group_exists), all_visible_exists, specified_visible_exists)
-
-
 def apply_ai_buddy_group_visibility_criteria(
     statement: Select[Any],
     *,
     user_id: int,
-    resource_models: Collection[type[Any]],
+    resource_models: Collection[type[ResourceModel]],
     is_superuser: bool = False,
 ) -> Select[Any]:
     """
@@ -110,75 +68,20 @@ def apply_ai_buddy_group_visibility_criteria(
     if is_superuser:
         return statement
     options = []
-
-    if AIBuddyProvider in resource_models:
-        provider_criteria = _build_ai_buddy_resource_visibility_criteria(
+    for model in resource_models:
+        criteria = ai_buddy_group_resource_dao.build_visibility_criteria(
             user_id=user_id,
-            resource_id=AIBuddyProvider.id,
-            resource_type=AIBuddyResourceType.provider,
+            resource_id=model.id,
+            resource_type=_RESOURCE_TYPES[model],
         )
-        options.append(with_loader_criteria(AIBuddyProvider, provider_criteria, include_aliases=True))
-    if AIBuddyModel in resource_models:
-        model_provider_criteria = _build_ai_buddy_resource_visibility_criteria(
-            user_id=user_id,
-            resource_id=AIBuddyModel.provider_id,
-            resource_type=AIBuddyResourceType.provider,
-        )
-        model_criteria = _build_ai_buddy_resource_visibility_criteria(
-            user_id=user_id,
-            resource_id=AIBuddyModel.id,
-            resource_type=AIBuddyResourceType.model,
-        )
-        options.append(
-            with_loader_criteria(AIBuddyModel, sa.and_(model_provider_criteria, model_criteria), include_aliases=True)
-        )
-    if AIBuddyMcp in resource_models:
-        mcp_criteria = _build_ai_buddy_resource_visibility_criteria(
-            user_id=user_id,
-            resource_id=AIBuddyMcp.id,
-            resource_type=AIBuddyResourceType.mcp,
-        )
-        options.append(with_loader_criteria(AIBuddyMcp, mcp_criteria, include_aliases=True))
-    if AIBuddyExpert in resource_models:
-        options.append(
-            with_loader_criteria(
-                AIBuddyExpert,
-                _build_ai_buddy_resource_visibility_criteria(
-                    user_id=user_id,
-                    resource_id=AIBuddyExpert.id,
-                    resource_type=AIBuddyResourceType.expert,
-                ),
-                include_aliases=True,
+        if model is AIBuddyModel:
+            provider_criteria = ai_buddy_group_resource_dao.build_visibility_criteria(
+                user_id=user_id,
+                resource_id=AIBuddyModel.provider_id,
+                resource_type=AIBuddyResourceType.provider,
             )
-        )
-    if AIBuddyKnowledgeBase in resource_models:
-        options.append(
-            with_loader_criteria(
-                AIBuddyKnowledgeBase,
-                sa.or_(
-                    AIBuddyKnowledgeBase.user_id == user_id,
-                    _build_ai_buddy_resource_visibility_criteria(
-                        user_id=user_id,
-                        resource_id=AIBuddyKnowledgeBase.id,
-                        resource_type=AIBuddyResourceType.knowledge,
-                    ),
-                ),
-                include_aliases=True,
-            )
-        )
-    if AIBuddySkill in resource_models:
-        options.append(
-            with_loader_criteria(
-                AIBuddySkill,
-                _build_ai_buddy_resource_visibility_criteria(
-                    user_id=user_id,
-                    resource_id=AIBuddySkill.id,
-                    resource_type=AIBuddyResourceType.skill,
-                ),
-                include_aliases=True,
-            )
-        )
-
-    if not options:
-        return statement
+            criteria = sa.and_(criteria, provider_criteria)
+        elif model is AIBuddyKnowledgeBase:
+            criteria = sa.or_(AIBuddyKnowledgeBase.user_id == user_id, criteria)
+        options.append(with_loader_criteria(model, criteria, include_aliases=True))
     return statement.options(*options)

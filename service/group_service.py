@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.common.exception import errors
@@ -70,23 +71,17 @@ class AIBuddyGroupService:
         ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
-        resources = await ai_buddy_group_resource_dao.get_by_group_id(db, pk)
-        resource_ids = {
-            'provider_ids': None,
-            'model_ids': None,
-            'mcp_ids': None,
-            'expert_ids': None,
-            'knowledge_ids': None,
-            'skill_ids': None,
-        }
+        resources = await ai_buddy_group_resource_dao.get_all_by_group_id(db, pk)
+        resource_ids: dict[str, list[int] | None] = {f'{kind.name}_ids': [] for kind in AIBuddyResourceType}
         for resource in resources:
             field = f'{AIBuddyResourceType(resource.resource_type).name}_ids'
             scope_type = AIBuddyResourceScopeType(resource.scope_type)
-            if scope_type == AIBuddyResourceScopeType.none:
-                resource_ids[field] = []
+            if scope_type == AIBuddyResourceScopeType.all:
+                resource_ids[field] = None
             elif scope_type == AIBuddyResourceScopeType.specified:
-                resource_ids[field] = resource_ids[field] or []
-                resource_ids[field].append(resource.resource_id)
+                ids = resource_ids[field]
+                if ids is not None:
+                    ids.append(resource.resource_id)
         data = GetAIBuddyGroupDetail.model_validate(ai_buddy_group).model_dump()
         data.update(resource_ids)
         return GetAIBuddyGroupWithResourceDetail(**data)
@@ -112,8 +107,8 @@ class AIBuddyGroupService:
         :return:
         """
         await self._validate_user_ids(db=db, user_ids=[user_id])
-        group_ids = await ai_buddy_group_user_dao.get_group_ids_by_user(db, user_id)
-        return await ai_buddy_group_dao.get_by_ids(db, group_ids)
+        group_ids = await ai_buddy_group_user_dao.get_all_group_ids_by_user_id(db, user_id)
+        return await ai_buddy_group_dao.get_all_by_ids(db, group_ids)
 
     @staticmethod
     async def get_group_users(*, db: AsyncSession, pk: int) -> list[GetAIBuddyGroupUserDetail]:
@@ -127,7 +122,7 @@ class AIBuddyGroupService:
         ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
-        users = await ai_buddy_group_user_dao.get_by_group_id(db, pk)
+        users = await ai_buddy_group_user_dao.get_all_by_group_id(db, pk)
         return [GetAIBuddyGroupUserDetail.model_validate(user) for user in users]
 
     @staticmethod
@@ -147,46 +142,20 @@ class AIBuddyGroupService:
         payload.update(name=name, description=description)
         if await ai_buddy_group_dao.get_by_name(db, payload['name']):
             raise errors.ConflictError(msg='分组已存在')
-        ai_buddy_group = await ai_buddy_group_dao.create(db, CreateAIBuddyGroupParam(**payload))
+        try:
+            ai_buddy_group = await ai_buddy_group_dao.create(db, CreateAIBuddyGroupParam(**payload))
+        except IntegrityError as exc:
+            raise errors.ConflictError(msg='分组已存在') from exc
         await ai_buddy_group_resource_dao.bulk_create(
             db,
             [
                 {
                     'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.provider.value,
+                    'resource_type': resource_type.value,
                     'scope_type': AIBuddyResourceScopeType.all.value,
                     'resource_id': 0,
-                },
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.model.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                },
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.mcp.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                },
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.expert.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                },
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.knowledge.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                },
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': AIBuddyResourceType.skill.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                },
+                }
+                for resource_type in AIBuddyResourceType
             ],
         )
 
@@ -200,7 +169,7 @@ class AIBuddyGroupService:
         :param obj: 更新分组参数
         :return:
         """
-        ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
+        ai_buddy_group = await ai_buddy_group_dao.get(db, pk, for_update=True)
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
         payload = obj.model_dump(mode='json', exclude_unset=True)
@@ -216,7 +185,10 @@ class AIBuddyGroupService:
         name = payload.get('name')
         if name is not None and ai_buddy_group.name != name and await ai_buddy_group_dao.get_by_name(db, name):
             raise errors.ConflictError(msg='分组已存在')
-        return await ai_buddy_group_dao.update(db, pk, payload)
+        try:
+            return await ai_buddy_group_dao.update(db, pk, payload)
+        except IntegrityError as exc:
+            raise errors.ConflictError(msg='分组已存在') from exc
 
     @staticmethod
     async def update_resources(*, db: AsyncSession, pk: int, obj: UpdateAIBuddyGroupResourceParam) -> int:
@@ -228,64 +200,45 @@ class AIBuddyGroupService:
         :param obj: 更新分组资源参数
         :return:
         """
-        ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
-        if not ai_buddy_group:
+        if not await ai_buddy_group_dao.get(db, pk, for_update=True):
             raise errors.NotFoundError(msg='分组不存在')
+        if not obj.model_fields_set:
+            raise errors.RequestError(msg='更新内容不能为空')
 
-        provider_ids = None if obj.provider_ids is None else list(dict.fromkeys(obj.provider_ids))
-        model_ids = None if obj.model_ids is None else list(dict.fromkeys(obj.model_ids))
-        mcp_ids = None if obj.mcp_ids is None else list(dict.fromkeys(obj.mcp_ids))
-        expert_ids = None if obj.expert_ids is None else list(dict.fromkeys(obj.expert_ids))
-        knowledge_ids = None if obj.knowledge_ids is None else list(dict.fromkeys(obj.knowledge_ids))
-        skill_ids = None if obj.skill_ids is None else list(dict.fromkeys(obj.skill_ids))
-        for resource_ids, model, error_msg in (
-            (provider_ids, AIBuddyProvider, '服务商不存在'),
-            (model_ids, AIBuddyModel, '模型不存在'),
-            (mcp_ids, AIBuddyMcp, 'MCP不存在'),
-            (expert_ids, AIBuddyExpert, '专家不存在'),
-            (knowledge_ids, AIBuddyKnowledgeBase, '知识库不存在'),
-            (skill_ids, AIBuddySkill, '技能不存在'),
+        resource_types: list[int] = []
+        resource_payloads: list[dict[str, int]] = []
+        for resource_type, model, error_msg in (
+            (AIBuddyResourceType.provider, AIBuddyProvider, '服务商不存在'),
+            (AIBuddyResourceType.model, AIBuddyModel, '模型不存在'),
+            (AIBuddyResourceType.mcp, AIBuddyMcp, 'MCP 不存在'),
+            (AIBuddyResourceType.expert, AIBuddyExpert, '专家不存在'),
+            (AIBuddyResourceType.knowledge, AIBuddyKnowledgeBase, '知识库不存在'),
+            (AIBuddyResourceType.skill, AIBuddySkill, '技能不存在'),
         ):
-            if not resource_ids:
+            field = f'{resource_type.name}_ids'
+            if field not in obj.model_fields_set:
                 continue
-            resource_count = await ai_buddy_group_resource_dao.count_existing_resources(db, model, resource_ids)
-            if resource_count != len(resource_ids):
-                raise errors.NotFoundError(msg=error_msg)
-
-        await ai_buddy_group_resource_dao.delete_by_group_id(db, pk)
-        resource_payloads = []
-        for resource_type, resource_ids in (
-            (AIBuddyResourceType.provider, provider_ids),
-            (AIBuddyResourceType.model, model_ids),
-            (AIBuddyResourceType.mcp, mcp_ids),
-            (AIBuddyResourceType.expert, expert_ids),
-            (AIBuddyResourceType.knowledge, knowledge_ids),
-            (AIBuddyResourceType.skill, skill_ids),
-        ):
-            if resource_ids is None:
-                resource_payloads.append({
-                    'group_id': pk,
-                    'resource_type': resource_type.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                })
-            elif not resource_ids:
-                resource_payloads.append({
-                    'group_id': pk,
-                    'resource_type': resource_type.value,
-                    'scope_type': AIBuddyResourceScopeType.none.value,
-                    'resource_id': 0,
-                })
+            ids: list[int] | None = getattr(obj, field)
+            if ids:
+                ids = list(dict.fromkeys(ids))
+                count = await ai_buddy_group_resource_dao.count_existing_resources(db, model, ids)
+                if count != len(ids):
+                    raise errors.NotFoundError(msg=error_msg)
+                scope_type = AIBuddyResourceScopeType.specified
             else:
-                resource_payloads.extend(
-                    {
-                        'group_id': pk,
-                        'resource_type': resource_type.value,
-                        'scope_type': AIBuddyResourceScopeType.specified.value,
-                        'resource_id': resource_id,
-                    }
-                    for resource_id in resource_ids
-                )
+                scope_type = AIBuddyResourceScopeType.all if ids is None else AIBuddyResourceScopeType.none
+            resource_types.append(resource_type.value)
+            resource_payloads.extend(
+                {
+                    'group_id': pk,
+                    'resource_type': resource_type.value,
+                    'scope_type': scope_type.value,
+                    'resource_id': resource_id,
+                }
+                for resource_id in ids or [0]
+            )
+
+        await ai_buddy_group_resource_dao.delete_by_group_id_and_resource_types(db, pk, resource_types)
         return await ai_buddy_group_resource_dao.bulk_create(db, resource_payloads)
 
     async def bind_users(self, *, db: AsyncSession, pk: int, obj: AIBuddyGroupUserParam) -> None:
@@ -297,12 +250,12 @@ class AIBuddyGroupService:
         :param obj: 用户 ID 列表
         :return:
         """
-        ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
+        ai_buddy_group = await ai_buddy_group_dao.get(db, pk, for_update=True)
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
         user_ids = list(dict.fromkeys(obj.user_ids))
         await self._validate_user_ids(db=db, user_ids=user_ids)
-        existing_users = await ai_buddy_group_user_dao.get_by_group_and_users(db, pk, user_ids)
+        existing_users = await ai_buddy_group_user_dao.get_all_by_group_id_and_user_ids(db, pk, user_ids)
         if existing_users:
             raise errors.ConflictError(msg='用户已绑定此分组')
         await ai_buddy_group_user_dao.bulk_create(
@@ -320,13 +273,13 @@ class AIBuddyGroupService:
         :param obj: 用户 ID 列表
         :return:
         """
-        ai_buddy_group = await ai_buddy_group_dao.get(db, pk)
+        ai_buddy_group = await ai_buddy_group_dao.get(db, pk, for_update=True)
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
         user_ids = list(dict.fromkeys(obj.user_ids))
         if not user_ids:
             raise errors.RequestError(msg='用户 ID 列表不能为空')
-        return await ai_buddy_group_user_dao.delete_by_group_and_users(db, pk, user_ids)
+        return await ai_buddy_group_user_dao.delete_by_group_id_and_user_ids(db, pk, user_ids)
 
     @staticmethod
     async def delete(*, db: AsyncSession, obj: DeleteAIBuddyGroupParam) -> int:
@@ -337,9 +290,10 @@ class AIBuddyGroupService:
         :param obj: 分组 ID 列表
         :return:
         """
+        count = await ai_buddy_group_dao.delete(db, obj.pks)
         await ai_buddy_group_user_dao.delete_by_group_ids(db, obj.pks)
         await ai_buddy_group_resource_dao.delete_by_group_ids(db, obj.pks)
-        return await ai_buddy_group_dao.delete(db, obj.pks)
+        return count
 
 
 ai_buddy_group_service: AIBuddyGroupService = AIBuddyGroupService()

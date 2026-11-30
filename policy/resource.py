@@ -29,8 +29,6 @@ class AIBuddyGroupResourcePolicy(BaseAIBuddyResourcePolicy):
         :return:
         """
         matched_resources = [resource for resource in resources if resource.resource_type == resource_type.value]
-        if not matched_resources:
-            return None
         if any(resource.scope_type == AIBuddyResourceScopeType.all.value for resource in matched_resources):
             return None
         return frozenset(
@@ -49,13 +47,13 @@ class AIBuddyGroupResourcePolicy(BaseAIBuddyResourcePolicy):
         """
         if context.is_superuser:
             return
-        group_ids = await ai_buddy_group_user_dao.get_group_ids_by_user(db, context.user_id)
+        group_ids = await ai_buddy_group_user_dao.get_all_group_ids_by_user_id(db, context.user_id)
         if not group_ids:
             return
-        groups = await ai_buddy_group_dao.get_by_ids(db, group_ids)
+        groups = await ai_buddy_group_dao.get_all_by_ids(db, group_ids)
         if not groups:
             return
-        resources = await ai_buddy_group_resource_dao.get_by_group_ids(db, [group.id for group in groups])
+        resources = await ai_buddy_group_resource_dao.get_all_by_group_ids(db, [group.id for group in groups])
         provider_ids = self._resolve_ids(
             resources=resources,
             resource_type=AIBuddyResourceType.provider,

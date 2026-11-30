@@ -3,7 +3,7 @@ declare
     ai_buddy_group_menu_id bigint;
 begin
     insert into sys_menu (title, name, path, sort, icon, type, component, perms, status, display, cache, link, remark, parent_id, created_time, updated_time)
-    values ('ai-buddy-group.menu', 'AIBuddyGroupManage', '/plugins/ai-buddy-group', 13, 'material-symbols:group-outline', 1, '/plugins/ai-buddy-group/views/index', null, 1, 1, 1, '', null, null, now(), null)
+    values ('ai-buddy-group.menu', 'AIBuddyGroupManage', '/plugins/ai-buddy-group', 13, 'material-symbols:group-outline', 1, '/plugins/ai-buddy-group/views/index', 'ai:group:list', 1, 1, 1, '', null, null, now(), null)
     returning id into ai_buddy_group_menu_id;
 
     insert into sys_menu (title, name, path, sort, icon, type, component, perms, status, display, cache, link, remark, parent_id, created_time, updated_time)

@@ -13,17 +13,21 @@ from backend.utils.timezone import timezone
 class CRUDAIBuddyGroup(CRUDPlus[AIBuddyGroup]):
     """AI 分组数据库操作类"""
 
-    async def get(self, db: AsyncSession, pk: int) -> AIBuddyGroup | None:
+    async def get(self, db: AsyncSession, pk: int, *, for_update: bool = False) -> AIBuddyGroup | None:
         """
         获取分组
 
         :param db: 数据库会话
         :param pk: 分组 ID
+        :param for_update: 写入分组配置前锁定分组行
         :return:
         """
+        if for_update:
+            stmt = await self.select(id=pk, deleted=0)
+            return await db.scalar(stmt.with_for_update())
         return await self.select_model(db, pk, deleted=0)
 
-    async def get_by_ids(self, db: AsyncSession, pks: list[int]) -> Sequence[AIBuddyGroup]:
+    async def get_all_by_ids(self, db: AsyncSession, pks: list[int]) -> Sequence[AIBuddyGroup]:
         """
         批量获取分组
 

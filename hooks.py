@@ -15,7 +15,6 @@ from backend.plugin.ai_buddy_group.listener import (
 from backend.plugin.ai_buddy_group.policy.resource import ai_buddy_resource_policy
 
 
-@event.listens_for(Session, 'do_orm_execute', propagate=True)
 def inject_ai_buddy_group_visibility_filter(orm_execute_state: ORMExecuteState) -> None:
     """
     为 AI 资源查询自动追加分组可见性过滤条件
@@ -50,9 +49,11 @@ def inject_ai_buddy_group_visibility_filter(orm_execute_state: ORMExecuteState) 
 
 def setup(app: FastAPI) -> None:
     """
-    注册 AI 分组资源调用策略
+    注册 AI 分组资源查询监听器和调用策略
 
     :param app: FastAPI 应用
     :return:
     """
+    if not event.contains(Session, 'do_orm_execute', inject_ai_buddy_group_visibility_filter):
+        event.listen(Session, 'do_orm_execute', inject_ai_buddy_group_visibility_filter)
     register_ai_buddy_resource_policy(ai_buddy_resource_policy)

@@ -4,7 +4,6 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from backend.common.pagination import DependsPagination, PageData
 from backend.common.response.response_schema import ResponseModel, ResponseSchemaModel, response_base
-from backend.common.security.jwt import DependsJwtAuth
 from backend.common.security.permission import RequestPermission
 from backend.common.security.rbac import DependsRBAC
 from backend.database.db import CurrentSession, CurrentSessionTransaction
@@ -24,13 +23,27 @@ from backend.plugin.ai_buddy_group.service.group_service import ai_buddy_group_s
 router = APIRouter()
 
 
-@router.get('/all', summary='获取所有 AI 分组', dependencies=[DependsJwtAuth])
+@router.get(
+    '/all',
+    summary='获取所有 AI 分组',
+    dependencies=[
+        Depends(RequestPermission('ai:group:list')),
+        DependsRBAC,
+    ],
+)
 async def get_all_ai_buddy_groups(db: CurrentSession) -> ResponseSchemaModel[list[GetAIBuddyGroupDetail]]:
     data = await ai_buddy_group_service.get_all(db=db)
     return response_base.success(data=data)
 
 
-@router.get('/users/{user_id}', summary='获取用户所属 AI 分组', dependencies=[DependsJwtAuth])
+@router.get(
+    '/users/{user_id}',
+    summary='获取用户所属 AI 分组',
+    dependencies=[
+        Depends(RequestPermission('ai:group:list')),
+        DependsRBAC,
+    ],
+)
 async def get_user_ai_buddy_groups(
     db: CurrentSession,
     user_id: Annotated[int, Path(description='用户 ID')],
@@ -39,7 +52,14 @@ async def get_user_ai_buddy_groups(
     return response_base.success(data=data)
 
 
-@router.get('/{pk}', summary='获取 AI 分组详情', dependencies=[DependsJwtAuth])
+@router.get(
+    '/{pk}',
+    summary='获取 AI 分组详情',
+    dependencies=[
+        Depends(RequestPermission('ai:group:list')),
+        DependsRBAC,
+    ],
+)
 async def get_ai_buddy_group(
     db: CurrentSession,
     pk: Annotated[int, Path(description='分组 ID')],
@@ -52,7 +72,8 @@ async def get_ai_buddy_group(
     '',
     summary='分页获取所有 AI 分组',
     dependencies=[
-        DependsJwtAuth,
+        Depends(RequestPermission('ai:group:list')),
+        DependsRBAC,
         DependsPagination,
     ],
 )
@@ -64,7 +85,14 @@ async def get_ai_buddy_groups_paginated(
     return response_base.success(data=page_data)
 
 
-@router.get('/{pk}/users', summary='获取 AI 分组用户', dependencies=[DependsJwtAuth])
+@router.get(
+    '/{pk}/users',
+    summary='获取 AI 分组用户',
+    dependencies=[
+        Depends(RequestPermission('ai:group:list')),
+        DependsRBAC,
+    ],
+)
 async def get_ai_buddy_group_users(
     db: CurrentSession,
     pk: Annotated[int, Path(description='分组 ID')],
