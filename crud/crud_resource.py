@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from itertools import batched
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,8 +25,11 @@ class CRUDAIBuddyGroupResource(CRUDPlus[AIBuddyGroupResource]):
         :param resource_ids: 资源 ID 列表
         :return:
         """
-        stmt = select(func.count()).select_from(model).where(model.id.in_(resource_ids), model.deleted == 0)
-        return (await db.execute(stmt)).scalar_one()
+        count = 0
+        for batch in batched(resource_ids, 500):
+            stmt = select(func.count()).select_from(model).where(model.__table__.c.id.in_(batch), model.deleted == 0)
+            count += (await db.execute(stmt)).scalar_one()
+        return count
 
     async def get_all_by_group_id(self, db: AsyncSession, group_id: int) -> Sequence[AIBuddyGroupResource]:
         """
@@ -45,7 +49,10 @@ class CRUDAIBuddyGroupResource(CRUDPlus[AIBuddyGroupResource]):
         :param group_ids: 分组 ID 列表
         :return:
         """
-        return await self.select_models(db, group_id__in=group_ids, deleted=0)
+        resources = []
+        for batch in batched(group_ids, 500):
+            resources.extend(await self.select_models(db, group_id__in=list(batch), deleted=0))
+        return resources
 
     def build_visibility_criteria(
         self,
@@ -95,7 +102,8 @@ class CRUDAIBuddyGroupResource(CRUDPlus[AIBuddyGroupResource]):
         :return:
         """
         now = timezone.now()
-        await self.bulk_create_models(db, [{**obj, 'created_time': now} for obj in objs])
+        for batch in batched(objs, 500):
+            await self.bulk_create_models(db, [{**obj, 'created_time': now} for obj in batch])
         return len(objs)
 
     async def delete_by_group_id_and_resource_types(

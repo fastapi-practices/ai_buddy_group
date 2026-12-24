@@ -34,17 +34,6 @@ class CRUDAIBuddyGroupUser(CRUDPlus[AIBuddyGroupUser]):
         """
         return await self.select_models_order(db, 'id', 'desc', group_id=group_id, deleted=0)
 
-    async def get_all_group_ids_by_user_id(self, db: AsyncSession, user_id: int) -> list[int]:
-        """
-        获取用户所属分组 ID 列表
-
-        :param db: 数据库会话
-        :param user_id: 用户 ID
-        :return:
-        """
-        rows = await self.select_models(db, user_id=user_id, deleted=0)
-        return [row.group_id for row in rows]
-
     async def get_all_by_group_id_and_user_ids(
         self,
         db: AsyncSession,

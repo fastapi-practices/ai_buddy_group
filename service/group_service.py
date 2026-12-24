@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from itertools import batched
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -107,8 +108,7 @@ class AIBuddyGroupService:
         :return:
         """
         await self._validate_user_ids(db=db, user_ids=[user_id])
-        group_ids = await ai_buddy_group_user_dao.get_all_group_ids_by_user_id(db, user_id)
-        return await ai_buddy_group_dao.get_all_by_ids(db, group_ids)
+        return await ai_buddy_group_dao.get_all_by_user_id(db, user_id)
 
     @staticmethod
     async def get_group_users(*, db: AsyncSession, pk: int) -> list[GetAIBuddyGroupUserDetail]:
@@ -254,14 +254,15 @@ class AIBuddyGroupService:
         if not ai_buddy_group:
             raise errors.NotFoundError(msg='分组不存在')
         user_ids = list(dict.fromkeys(obj.user_ids))
-        await self._validate_user_ids(db=db, user_ids=user_ids)
-        existing_users = await ai_buddy_group_user_dao.get_all_by_group_id_and_user_ids(db, pk, user_ids)
-        if existing_users:
-            raise errors.ConflictError(msg='用户已绑定此分组')
-        await ai_buddy_group_user_dao.bulk_create(
-            db,
-            [{'group_id': pk, 'user_id': user_id} for user_id in user_ids],
-        )
+        if not user_ids:
+            raise errors.RequestError(msg='用户 ID 列表不能为空')
+        for batch in batched(user_ids, 500):
+            ids = list(batch)
+            await self._validate_user_ids(db=db, user_ids=ids)
+            if await ai_buddy_group_user_dao.get_all_by_group_id_and_user_ids(db, pk, ids):
+                raise errors.ConflictError(msg='用户已绑定此分组')
+        for batch in batched(user_ids, 500):
+            await ai_buddy_group_user_dao.bulk_create(db, [{'group_id': pk, 'user_id': user_id} for user_id in batch])
 
     @staticmethod
     async def unbind_users(*, db: AsyncSession, pk: int, obj: AIBuddyGroupUserParam) -> int:
@@ -279,7 +280,10 @@ class AIBuddyGroupService:
         user_ids = list(dict.fromkeys(obj.user_ids))
         if not user_ids:
             raise errors.RequestError(msg='用户 ID 列表不能为空')
-        return await ai_buddy_group_user_dao.delete_by_group_id_and_user_ids(db, pk, user_ids)
+        count = 0
+        for batch in batched(user_ids, 500):
+            count += await ai_buddy_group_user_dao.delete_by_group_id_and_user_ids(db, pk, list(batch))
+        return count
 
     @staticmethod
     async def delete(*, db: AsyncSession, obj: DeleteAIBuddyGroupParam) -> int:
@@ -290,9 +294,12 @@ class AIBuddyGroupService:
         :param obj: 分组 ID 列表
         :return:
         """
-        count = await ai_buddy_group_dao.delete(db, obj.pks)
-        await ai_buddy_group_user_dao.delete_by_group_ids(db, obj.pks)
-        await ai_buddy_group_resource_dao.delete_by_group_ids(db, obj.pks)
+        count = 0
+        for batch in batched(sorted(set(obj.pks)), 500):
+            ids = list(batch)
+            count += await ai_buddy_group_dao.delete(db, ids)
+            await ai_buddy_group_user_dao.delete_by_group_ids(db, ids)
+            await ai_buddy_group_resource_dao.delete_by_group_ids(db, ids)
         return count
 
 

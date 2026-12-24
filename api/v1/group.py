@@ -33,7 +33,7 @@ router = APIRouter()
 )
 async def get_all_ai_buddy_groups(db: CurrentSession) -> ResponseSchemaModel[list[GetAIBuddyGroupDetail]]:
     data = await ai_buddy_group_service.get_all(db=db)
-    return response_base.success(data=data)
+    return response_base.success(data=[GetAIBuddyGroupDetail.model_validate(item) for item in data])
 
 
 @router.get(
@@ -49,7 +49,7 @@ async def get_user_ai_buddy_groups(
     user_id: Annotated[int, Path(description='用户 ID')],
 ) -> ResponseSchemaModel[list[GetAIBuddyGroupDetail]]:
     data = await ai_buddy_group_service.get_user_groups(db=db, user_id=user_id)
-    return response_base.success(data=data)
+    return response_base.success(data=[GetAIBuddyGroupDetail.model_validate(item) for item in data])
 
 
 @router.get(
@@ -82,7 +82,7 @@ async def get_ai_buddy_groups_paginated(
     query: Annotated[AIBuddyGroupQueryParam, Query()],
 ) -> ResponseSchemaModel[PageData[GetAIBuddyGroupDetail]]:
     page_data = await ai_buddy_group_service.get_list(db=db, name=query.name)
-    return response_base.success(data=page_data)
+    return response_base.success(data=PageData[GetAIBuddyGroupDetail].model_validate(page_data))
 
 
 @router.get(

@@ -5,7 +5,7 @@ from sqlalchemy import Select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy_crud_plus import CRUDPlus
 
-from backend.plugin.ai_buddy_group.model import AIBuddyGroup
+from backend.plugin.ai_buddy_group.model import AIBuddyGroup, AIBuddyGroupUser
 from backend.plugin.ai_buddy_group.schema.group import CreateAIBuddyGroupParam
 from backend.utils.timezone import timezone
 
@@ -27,15 +27,15 @@ class CRUDAIBuddyGroup(CRUDPlus[AIBuddyGroup]):
             return await db.scalar(stmt.with_for_update())
         return await self.select_model(db, pk, deleted=0)
 
-    async def get_all_by_ids(self, db: AsyncSession, pks: list[int]) -> Sequence[AIBuddyGroup]:
-        """
-        批量获取分组
-
-        :param db: 数据库会话
-        :param pks: 分组 ID 列表
-        :return:
-        """
-        return await self.select_models(db, id__in=pks, deleted=0)
+    async def get_all_by_user_id(self, db: AsyncSession, user_id: int) -> Sequence[AIBuddyGroup]:
+        """关联有效的成员记录，直接获取用户所属的有效分组"""
+        stmt = (
+            (await self.select(deleted=0))
+            .join(AIBuddyGroupUser, AIBuddyGroupUser.group_id == self.model.id)
+            .where(AIBuddyGroupUser.user_id == user_id, AIBuddyGroupUser.deleted == 0)
+            .order_by(self.model.id)
+        )
+        return (await db.scalars(stmt)).all()
 
     async def get_by_name(self, db: AsyncSession, name: str) -> AIBuddyGroup | None:
         """
@@ -54,7 +54,7 @@ class CRUDAIBuddyGroup(CRUDPlus[AIBuddyGroup]):
         :param name: 分组名称
         :return:
         """
-        filters = {'deleted': 0}
+        filters: dict[str, Any] = {'deleted': 0}
         if name is not None:
             filters['name__like'] = f'%{name}%'
         return await self.select_order('id', 'desc', **filters)
