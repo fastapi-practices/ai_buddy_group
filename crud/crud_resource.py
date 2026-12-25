@@ -73,6 +73,8 @@ class CRUDAIBuddyGroupResource(CRUDPlus[AIBuddyGroupResource]):
         stmt = self.system_resource_select(model).add_columns(label, public.label('is_public'))
         if name:
             stmt = stmt.where(label.icontains(name, autoescape=True))
+        if 'sort' in table:
+            stmt = stmt.order_by(table.sort.asc())
         return stmt.order_by(table.id.desc())
 
     async def count_existing_resources(
