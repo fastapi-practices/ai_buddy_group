@@ -7,16 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.common.exception import errors
 from backend.common.pagination import paging_data
-from backend.plugin.ai_buddy.model import (
-    AIBuddyExpert,
-    AIBuddyKnowledgeBase,
-    AIBuddyMcp,
-    AIBuddyModel,
-    AIBuddyProvider,
-    AIBuddySkill,
-)
 from backend.plugin.ai_buddy_group.crud.crud_group import ai_buddy_group_dao
-from backend.plugin.ai_buddy_group.crud.crud_resource import ai_buddy_group_resource_dao
+from backend.plugin.ai_buddy_group.crud.crud_resource import (
+    PUBLIC_GROUP_ID,
+    RESOURCE_TYPES,
+    ai_buddy_group_resource_dao,
+)
 from backend.plugin.ai_buddy_group.crud.crud_user import ai_buddy_group_user_dao
 from backend.plugin.ai_buddy_group.enums import AIBuddyResourceScopeType, AIBuddyResourceType
 from backend.plugin.ai_buddy_group.model import AIBuddyGroup
@@ -27,8 +23,10 @@ from backend.plugin.ai_buddy_group.schema.group import (
     GetAIBuddyGroupDetail,
     GetAIBuddyGroupUserDetail,
     GetAIBuddyGroupWithResourceDetail,
+    GetAIBuddyResourceGroupDetail,
     UpdateAIBuddyGroupParam,
     UpdateAIBuddyGroupResourceParam,
+    UpdateAIBuddyResourceGroupParam,
 )
 
 
@@ -143,21 +141,9 @@ class AIBuddyGroupService:
         if await ai_buddy_group_dao.get_by_name(db, payload['name']):
             raise errors.ConflictError(msg='分组已存在')
         try:
-            ai_buddy_group = await ai_buddy_group_dao.create(db, CreateAIBuddyGroupParam(**payload))
+            await ai_buddy_group_dao.create(db, CreateAIBuddyGroupParam(**payload))
         except IntegrityError as exc:
             raise errors.ConflictError(msg='分组已存在') from exc
-        await ai_buddy_group_resource_dao.bulk_create(
-            db,
-            [
-                {
-                    'group_id': ai_buddy_group.id,
-                    'resource_type': resource_type.value,
-                    'scope_type': AIBuddyResourceScopeType.all.value,
-                    'resource_id': 0,
-                }
-                for resource_type in AIBuddyResourceType
-            ],
-        )
 
     @staticmethod
     async def update(*, db: AsyncSession, pk: int, obj: UpdateAIBuddyGroupParam) -> int:
@@ -207,14 +193,7 @@ class AIBuddyGroupService:
 
         resource_types: list[int] = []
         resource_payloads: list[dict[str, int]] = []
-        for resource_type, model, error_msg in (
-            (AIBuddyResourceType.provider, AIBuddyProvider, '服务商不存在'),
-            (AIBuddyResourceType.model, AIBuddyModel, '模型不存在'),
-            (AIBuddyResourceType.mcp, AIBuddyMcp, 'MCP 不存在'),
-            (AIBuddyResourceType.expert, AIBuddyExpert, '专家不存在'),
-            (AIBuddyResourceType.knowledge, AIBuddyKnowledgeBase, '知识库不存在'),
-            (AIBuddyResourceType.skill, AIBuddySkill, '技能不存在'),
-        ):
+        for model, resource_type in RESOURCE_TYPES.items():
             field = f'{resource_type.name}_ids'
             if field not in obj.model_fields_set:
                 continue
@@ -223,7 +202,7 @@ class AIBuddyGroupService:
                 ids = list(dict.fromkeys(ids))
                 count = await ai_buddy_group_resource_dao.count_existing_resources(db, model, ids)
                 if count != len(ids):
-                    raise errors.NotFoundError(msg=error_msg)
+                    raise errors.NotFoundError(msg='资源不存在或不是企业资源')
                 scope_type = AIBuddyResourceScopeType.specified
             else:
                 scope_type = AIBuddyResourceScopeType.all if ids is None else AIBuddyResourceScopeType.none
@@ -240,6 +219,85 @@ class AIBuddyGroupService:
 
         await ai_buddy_group_resource_dao.delete_by_group_id_and_resource_types(db, pk, resource_types)
         return await ai_buddy_group_resource_dao.bulk_create(db, resource_payloads)
+
+    @staticmethod
+    async def get_resource_options(
+        *, db: AsyncSession, resource_type: AIBuddyResourceType, name: str | None
+    ) -> dict[str, Any]:
+        """分页获取可分配的企业资源"""
+        stmt = ai_buddy_group_resource_dao.get_option_select(resource_type, name)
+        return await paging_data(db, stmt)
+
+    @staticmethod
+    async def get_resource_groups(
+        *, db: AsyncSession, resource_type: AIBuddyResourceType, resource_id: int, for_update: bool = False
+    ) -> GetAIBuddyResourceGroupDetail:
+        """分开返回直接授权与整类授权，保留各自的管理入口"""
+        if not await ai_buddy_group_resource_dao.system_resource_exists(
+            db, resource_type, resource_id, for_update=for_update
+        ):
+            raise errors.NotFoundError(msg='资源不存在或不是企业资源')
+        grants = await ai_buddy_group_resource_dao.get_resource_grants(db, resource_type, resource_id)
+        detail = GetAIBuddyResourceGroupDetail(group_ids=[], all_group_ids=[], is_public=False)
+        for grant in grants:
+            if grant.group_id == PUBLIC_GROUP_ID:
+                detail.is_public = True
+            elif grant.scope_type == AIBuddyResourceScopeType.all.value:
+                detail.all_group_ids.append(grant.group_id)
+            else:
+                detail.group_ids.append(grant.group_id)
+        return detail
+
+    async def update_resource_groups(
+        self,
+        *,
+        db: AsyncSession,
+        resource_type: AIBuddyResourceType,
+        resource_id: int,
+        obj: UpdateAIBuddyResourceGroupParam,
+    ) -> None:
+        """仅替换当前资源的直接授权，保留其他资源和整类授权"""
+        current = await self.get_resource_groups(
+            db=db, resource_type=resource_type, resource_id=resource_id, for_update=True
+        )
+        requested = set(obj.group_ids)
+        existing = set(current.group_ids)
+        locked = await ai_buddy_group_dao.lock_groups(db, existing | requested)
+        if not requested.issubset(locked):
+            raise errors.NotFoundError(msg='分组不存在')
+        if locked:
+            grants = await ai_buddy_group_resource_dao.get_resource_grants(db, resource_type, resource_id)
+            existing = {
+                g.group_id
+                for g in grants
+                if g.group_id in locked and g.scope_type == AIBuddyResourceScopeType.specified.value
+            }
+            if any(g.group_id in requested and g.scope_type == AIBuddyResourceScopeType.all.value for g in grants):
+                raise errors.ConflictError(msg='分组已授权此类全部资源，请在分组侧修改整类授权')
+
+        added = requested - existing
+        removed = existing - requested
+        if added:
+            await ai_buddy_group_resource_dao.delete_resource_grants(db, resource_type, 0, added)
+        if obj.is_public and not current.is_public:
+            added.add(PUBLIC_GROUP_ID)
+        if current.is_public and not obj.is_public:
+            removed.add(PUBLIC_GROUP_ID)
+        if removed:
+            await ai_buddy_group_resource_dao.delete_resource_grants(db, resource_type, resource_id, removed)
+        if added:
+            await ai_buddy_group_resource_dao.bulk_create(
+                db,
+                [
+                    {
+                        'group_id': group_id,
+                        'resource_type': resource_type.value,
+                        'scope_type': AIBuddyResourceScopeType.specified.value,
+                        'resource_id': resource_id,
+                    }
+                    for group_id in added
+                ],
+            )
 
     async def bind_users(self, *, db: AsyncSession, pk: int, obj: AIBuddyGroupUserParam) -> None:
         """

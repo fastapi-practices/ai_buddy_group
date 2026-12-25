@@ -1,35 +1,14 @@
 from collections.abc import Collection
 from typing import Any
 
-import sqlalchemy as sa
-
 from sqlalchemy import Select
 from sqlalchemy.orm import with_loader_criteria
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.schema import Table
 
-from backend.plugin.ai_buddy.model import (
-    AIBuddyExpert,
-    AIBuddyKnowledgeBase,
-    AIBuddyMcp,
-    AIBuddyModel,
-    AIBuddyProvider,
-    AIBuddySkill,
-)
-from backend.plugin.ai_buddy_group.crud.crud_resource import ai_buddy_group_resource_dao
-from backend.plugin.ai_buddy_group.enums import AIBuddyResourceType
+from backend.plugin.ai_buddy_group.crud.crud_resource import RESOURCE_TYPES, ResourceModel, ai_buddy_group_resource_dao
 
-type ResourceModel = AIBuddyProvider | AIBuddyModel | AIBuddyMcp | AIBuddyExpert | AIBuddyKnowledgeBase | AIBuddySkill
-
-_RESOURCE_TYPES: dict[type[ResourceModel], AIBuddyResourceType] = {
-    AIBuddyProvider: AIBuddyResourceType.provider,
-    AIBuddyModel: AIBuddyResourceType.model,
-    AIBuddyMcp: AIBuddyResourceType.mcp,
-    AIBuddyExpert: AIBuddyResourceType.expert,
-    AIBuddyKnowledgeBase: AIBuddyResourceType.knowledge,
-    AIBuddySkill: AIBuddyResourceType.skill,
-}
-AI_GROUP_RESOURCE_MODEL_CLASSES = frozenset(_RESOURCE_TYPES)
+AI_GROUP_RESOURCE_MODEL_CLASSES = frozenset(RESOURCE_TYPES)
 AI_GROUP_RESOURCE_TABLE_MODEL_MAP = {model.__tablename__: model for model in AI_GROUP_RESOURCE_MODEL_CLASSES}
 
 
@@ -69,19 +48,6 @@ def apply_ai_buddy_group_visibility_criteria(
         return statement
     options = []
     for model in resource_models:
-        criteria = ai_buddy_group_resource_dao.build_visibility_criteria(
-            user_id=user_id,
-            resource_id=model.id,
-            resource_type=_RESOURCE_TYPES[model],
-        )
-        if model is AIBuddyModel:
-            provider_criteria = ai_buddy_group_resource_dao.build_visibility_criteria(
-                user_id=user_id,
-                resource_id=AIBuddyModel.provider_id,
-                resource_type=AIBuddyResourceType.provider,
-            )
-            criteria = sa.and_(criteria, provider_criteria)
-        elif model is AIBuddyKnowledgeBase:
-            criteria = sa.or_(AIBuddyKnowledgeBase.user_id == user_id, criteria)
+        criteria = ai_buddy_group_resource_dao.build_visibility_criteria(user_id=user_id, model=model)
         options.append(with_loader_criteria(model, criteria, include_aliases=True))
     return statement.options(*options)

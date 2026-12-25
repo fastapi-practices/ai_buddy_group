@@ -1,7 +1,8 @@
 from collections.abc import Sequence
+from itertools import batched
 from typing import Any
 
-from sqlalchemy import Select
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy_crud_plus import CRUDPlus
 
@@ -26,6 +27,19 @@ class CRUDAIBuddyGroup(CRUDPlus[AIBuddyGroup]):
             stmt = await self.select(id=pk, deleted=0)
             return await db.scalar(stmt.with_for_update())
         return await self.select_model(db, pk, deleted=0)
+
+    async def lock_groups(self, db: AsyncSession, group_ids: set[int]) -> set[int]:
+        """资源侧分配与分组侧写入共用分组行锁，按主键顺序批量加锁"""
+        locked = set()
+        for batch in batched(sorted(group_ids), 500):
+            stmt = (
+                select(self.model.id)
+                .where(self.model.id.in_(batch), self.model.deleted == 0)
+                .order_by(self.model.id)
+                .with_for_update()
+            )
+            locked.update(await db.scalars(stmt))
+        return locked
 
     async def get_all_by_user_id(self, db: AsyncSession, user_id: int) -> Sequence[AIBuddyGroup]:
         """关联有效的成员记录，直接获取用户所属的有效分组"""

@@ -7,20 +7,28 @@ from backend.common.response.response_schema import ResponseModel, ResponseSchem
 from backend.common.security.permission import RequestPermission
 from backend.common.security.rbac import DependsRBAC
 from backend.database.db import CurrentSession, CurrentSessionTransaction
+from backend.plugin.ai_buddy_group.enums import AIBuddyResourceType
 from backend.plugin.ai_buddy_group.schema.group import (
     AIBuddyGroupQueryParam,
     AIBuddyGroupUserParam,
     CreateAIBuddyGroupParam,
     DeleteAIBuddyGroupParam,
     GetAIBuddyGroupDetail,
+    GetAIBuddyGroupResourceOptionDetail,
     GetAIBuddyGroupUserDetail,
     GetAIBuddyGroupWithResourceDetail,
+    GetAIBuddyResourceGroupDetail,
     UpdateAIBuddyGroupParam,
     UpdateAIBuddyGroupResourceParam,
+    UpdateAIBuddyResourceGroupParam,
 )
 from backend.plugin.ai_buddy_group.service.group_service import ai_buddy_group_service
 
 router = APIRouter()
+
+ResourceTypePath = Annotated[
+    AIBuddyResourceType, Path(description='资源类型（0服务商 1模型 2MCP 3专家 4知识库 5技能）')
+]
 
 
 @router.get(
@@ -50,6 +58,51 @@ async def get_user_ai_buddy_groups(
 ) -> ResponseSchemaModel[list[GetAIBuddyGroupDetail]]:
     data = await ai_buddy_group_service.get_user_groups(db=db, user_id=user_id)
     return response_base.success(data=[GetAIBuddyGroupDetail.model_validate(item) for item in data])
+
+
+@router.get(
+    '/resources/{resource_type}',
+    summary='分页获取可分配的企业 AI 资源',
+    dependencies=[Depends(RequestPermission('ai:group:edit')), DependsRBAC, DependsPagination],
+)
+async def get_ai_buddy_group_resource_options_paginated(
+    db: CurrentSession,
+    resource_type: ResourceTypePath,
+    query: Annotated[AIBuddyGroupQueryParam, Query()],
+) -> ResponseSchemaModel[PageData[GetAIBuddyGroupResourceOptionDetail]]:
+    page_data = await ai_buddy_group_service.get_resource_options(db=db, resource_type=resource_type, name=query.name)
+    return response_base.success(data=PageData[GetAIBuddyGroupResourceOptionDetail].model_validate(page_data))
+
+
+@router.get(
+    '/resources/{resource_type}/{resource_id}',
+    summary='获取 AI 资源的公共、直接和整类授权',
+    dependencies=[Depends(RequestPermission('ai:group:list')), DependsRBAC],
+)
+async def get_ai_buddy_resource_groups(
+    db: CurrentSession,
+    resource_type: ResourceTypePath,
+    resource_id: Annotated[int, Path(gt=0, description='资源 ID')],
+) -> ResponseSchemaModel[GetAIBuddyResourceGroupDetail]:
+    data = await ai_buddy_group_service.get_resource_groups(db=db, resource_type=resource_type, resource_id=resource_id)
+    return response_base.success(data=data)
+
+
+@router.put(
+    '/resources/{resource_type}/{resource_id}',
+    summary='替换 AI 资源的公共和直接分组授权',
+    dependencies=[Depends(RequestPermission('ai:group:edit')), DependsRBAC],
+)
+async def update_ai_buddy_resource_groups(
+    db: CurrentSessionTransaction,
+    resource_type: ResourceTypePath,
+    resource_id: Annotated[int, Path(gt=0, description='资源 ID')],
+    obj: UpdateAIBuddyResourceGroupParam,
+) -> ResponseModel:
+    await ai_buddy_group_service.update_resource_groups(
+        db=db, resource_type=resource_type, resource_id=resource_id, obj=obj
+    )
+    return response_base.success()
 
 
 @router.get(

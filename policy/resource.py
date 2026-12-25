@@ -1,40 +1,13 @@
-from collections.abc import Sequence
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.common.exception import errors
 from backend.plugin.ai_buddy.dataclasses import AIBuddyInvocationContext
 from backend.plugin.ai_buddy.policy.base import AIBuddyResourcePolicy as BaseAIBuddyResourcePolicy
-from backend.plugin.ai_buddy_group.crud.crud_group import ai_buddy_group_dao
 from backend.plugin.ai_buddy_group.crud.crud_resource import ai_buddy_group_resource_dao
-from backend.plugin.ai_buddy_group.enums import AIBuddyResourceScopeType, AIBuddyResourceType
-from backend.plugin.ai_buddy_group.model import AIBuddyGroupResource
 
 
 class AIBuddyGroupResourcePolicy(BaseAIBuddyResourcePolicy):
     """AI 分组资源策略"""
-
-    @staticmethod
-    def _resolve_ids(
-        *,
-        resources: Sequence[AIBuddyGroupResource],
-        resource_type: AIBuddyResourceType,
-    ) -> frozenset[int] | None:
-        """
-        计算分组指定资源 ID
-
-        :param resources: AI 分组资源列表
-        :param resource_type: AI 分组资源类型
-        :return:
-        """
-        matched_resources = [resource for resource in resources if resource.resource_type == resource_type.value]
-        if any(resource.scope_type == AIBuddyResourceScopeType.all.value for resource in matched_resources):
-            return None
-        return frozenset(
-            resource.resource_id
-            for resource in matched_resources
-            if resource.scope_type == AIBuddyResourceScopeType.specified.value
-        )
 
     async def before_invoke(self, *, db: AsyncSession, context: AIBuddyInvocationContext) -> None:
         """
@@ -46,27 +19,11 @@ class AIBuddyGroupResourcePolicy(BaseAIBuddyResourcePolicy):
         """
         if context.is_superuser:
             return
-        groups = await ai_buddy_group_dao.get_all_by_user_id(db, context.user_id)
-        if not groups:
-            return
-        resources = await ai_buddy_group_resource_dao.get_all_by_group_ids(db, [group.id for group in groups])
-        provider_ids = self._resolve_ids(
-            resources=resources,
-            resource_type=AIBuddyResourceType.provider,
-        )
-        model_ids = self._resolve_ids(
-            resources=resources,
-            resource_type=AIBuddyResourceType.model,
-        )
-        mcp_ids = self._resolve_ids(
-            resources=resources,
-            resource_type=AIBuddyResourceType.mcp,
-        )
-        if provider_ids is not None and context.provider_id not in provider_ids:
-            raise errors.AuthorizationError(msg='当前用户无权使用此供应商')
-        if model_ids is not None and context.model_pk not in model_ids:
-            raise errors.AuthorizationError(msg='当前用户无权使用此模型')
-        if mcp_ids is not None and any(mcp_id not in mcp_ids for mcp_id in context.mcp_ids):
+        if not await ai_buddy_group_resource_dao.can_use_model(
+            db, context.user_id, context.provider_id, context.model_pk
+        ):
+            raise errors.AuthorizationError(msg='当前用户无权使用此模型或服务商')
+        if context.mcp_ids and not await ai_buddy_group_resource_dao.can_use_mcps(db, context.user_id, context.mcp_ids):
             raise errors.AuthorizationError(msg='当前用户无权使用指定 MCP')
 
 
